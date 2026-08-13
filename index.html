@@ -55,9 +55,9 @@
       var loaderUrl = buildUrl + "/Test.loader.js";
       var config = {
         arguments: [],
-        dataUrl: buildUrl + "/Test.data",
-        frameworkUrl: buildUrl + "/Test.framework.js",
-        codeUrl: buildUrl + "/Test.wasm",
+        dataUrl: "",
+        frameworkUrl: "",
+        codeUrl: "",
         streamingAssetsUrl: "StreamingAssets",
         companyName: "DefaultCompany",
         productName: "My project (3)",
@@ -110,10 +110,45 @@
 
       document.querySelector("#unity-loading-bar").style.display = "block";
 
+      async function assembleAndDecompress(paths, mimeType) {
+        if (!("DecompressionStream" in window)) {
+          throw new Error("This browser does not support gzip decompression required by this build.");
+        }
+
+        var parts = await Promise.all(paths.map(async (path) => {
+          var response = await fetch(path);
+          if (!response.ok) throw new Error("Failed to download " + path);
+          return response.blob();
+        }));
+        var compressed = new Blob(parts, { type: "application/gzip" });
+        var stream = compressed.stream().pipeThrough(new DecompressionStream("gzip"));
+        var decompressed = await new Response(stream).blob();
+        return URL.createObjectURL(new Blob([decompressed], { type: mimeType }));
+      }
+
+      function chunkPaths(fileName, count) {
+        return Array.from({ length: count }, (_, index) =>
+          buildUrl + "/chunks/" + fileName + ".part-" + String(index).padStart(3, "0")
+        );
+      }
+
+      async function prepareBuildUrls() {
+        var urls = await Promise.all([
+          assembleAndDecompress(chunkPaths("Test.data.gz", 56), "application/octet-stream"),
+          assembleAndDecompress([buildUrl + "/Test.framework.js.gz"], "text/javascript"),
+          assembleAndDecompress(chunkPaths("Test.wasm.gz", 17), "application/wasm")
+        ]);
+        config.dataUrl = urls[0];
+        config.frameworkUrl = urls[1];
+        config.codeUrl = urls[2];
+      }
+
       var script = document.createElement("script");
       script.src = loaderUrl;
-      script.onload = () => {
-        createUnityInstance(canvas, config, (progress) => {
+      script.onload = async () => {
+        try {
+          await prepareBuildUrls();
+          createUnityInstance(canvas, config, (progress) => {
           document.querySelector("#unity-progress-bar-full").style.width = 100 * progress + "%";
               }).then((unityInstance) => {
                 document.querySelector("#unity-loading-bar").style.display = "none";
@@ -124,7 +159,10 @@
               }).catch((message) => {
                 alert(message);
               });
-            };
+        } catch (message) {
+          unityShowBanner(message, "error");
+        }
+      };
 
       document.body.appendChild(script);
 
